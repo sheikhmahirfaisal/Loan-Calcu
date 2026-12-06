@@ -2,7 +2,7 @@
 
 A responsive, web-based loan amortization calculator and repayment planner converted from an Excel financial model into a clean, zero-dependency frontend application. Calculate periodic payments, model extra principal payments, visualize loan payoff progress, and export complete schedules directly from the browser.
 
-> **Live Demo:** _Add your Vercel or GitHub Pages URL here once deployed_
+> **Live Demo:** _https://loan-calcu-eight.vercel.app/_
 
 ---
 
