@@ -1,6 +1,6 @@
 /**
  * Loan Calculator - Schedule Module
- * Handles amortization table rendering, extra payment editing, filtering, and exports
+ * Handles period & yearly summary rendering, inline extra editing, dynamic filtering, and exports.
  */
 
 export class ScheduleManager {
@@ -9,63 +9,157 @@ export class ScheduleManager {
         this.currentSchedule = [];
         this.currentSummary = null;
         this.filterValue = 'all';
+        this.viewMode = 'periods';
+        this.userSetView = false;
     }
 
-    /**
-     * Render the payment schedule table
-     * @param {Array} schedule - Array of payment objects
-     * @param {Object} summary - Summary object
-     */
     render(schedule, summary) {
         this.currentSchedule = schedule;
         this.currentSummary = summary;
-        this.applyFilter();
-        this.updateFooter(summary);
-    }
 
-    /**
-     * Apply current filter to schedule
-     */
-    applyFilter() {
-        const tbody = document.getElementById('schedule-body');
-        if (!tbody) return;
-
-        let filtered = this.currentSchedule;
-
-        switch (this.filterValue) {
-            case 'with-extra':
-                filtered = this.currentSchedule.filter(row => row.extraPayment > 0);
-                break;
-            case 'year-1':
-                filtered = this.currentSchedule.filter(row => row.paymentNumber <= 60);
-                break;
-            case 'year-2':
-                filtered = this.currentSchedule.filter(row => row.paymentNumber > 60 && row.paymentNumber <= 120);
-                break;
-            case 'year-3':
-                filtered = this.currentSchedule.filter(row => row.paymentNumber > 120 && row.paymentNumber <= 180);
-                break;
-            case 'year-4':
-                filtered = this.currentSchedule.filter(row => row.paymentNumber > 180 && row.paymentNumber <= 240);
-                break;
-            case 'year-5':
-                filtered = this.currentSchedule.filter(row => row.paymentNumber > 240);
-                break;
+        // Auto-default huge schedules (>360 rows) to Yearly summary to avoid DOM lag
+        if (!this.userSetView) {
+            this.viewMode = schedule.length > 360 ? 'yearly' : 'periods';
+            this.syncViewButtons();
         }
 
-        tbody.innerHTML = filtered.map((row, index) => this.createRowHTML(row, index)).join('');
-
-        // Add event listeners for extra payment inputs
-        this.attachExtraPaymentListeners();
+        this.populateYearFilter();
+        this.applyFilter();
     }
 
-    /**
-     * Create HTML for a single schedule row
-     * @param {Object} row - Payment row data
-     * @param {number} index - Row index
-     * @returns {string} HTML string
-     */
-    createRowHTML(row, index) {
+    setViewMode(mode, { userInitiated = true } = {}) {
+        this.viewMode = mode === 'yearly' ? 'yearly' : 'periods';
+        if (userInitiated) this.userSetView = true;
+        this.syncViewButtons();
+        this.applyFilter();
+    }
+
+    syncViewButtons() {
+        document.querySelectorAll('[data-schedule-view]').forEach(btn => {
+            const active = btn.dataset.scheduleView === this.viewMode;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-pressed', String(active));
+        });
+        const filter = document.getElementById('schedule-filter');
+        if (filter) filter.hidden = this.viewMode === 'yearly';
+    }
+
+    populateYearFilter() {
+        const select = document.getElementById('schedule-filter');
+        if (!select || !this.currentSummary) return;
+
+        const perYear = this.currentSummary.paymentsPerYear || 12;
+        const years = Math.max(1, Math.ceil(this.currentSchedule.length / perYear));
+        const previous = this.filterValue;
+
+        const options = [
+            '<option value="all">All payments</option>',
+            '<option value="with-extra">With extra payments</option>'
+        ];
+        for (let y = 1; y <= years; y++) {
+            options.push(`<option value="year-${y}">Year ${y}</option>`);
+        }
+        select.innerHTML = options.join('');
+
+        if ([...select.options].some(o => o.value === previous)) {
+            select.value = previous;
+        } else {
+            this.filterValue = 'all';
+            select.value = 'all';
+        }
+    }
+
+    getFilteredSchedule() {
+        if (this.filterValue === 'with-extra') {
+            return this.currentSchedule.filter(row => row.extraPayment > 0);
+        }
+        if (this.filterValue.startsWith('year-')) {
+            const year = parseInt(this.filterValue.slice(5), 10);
+            const perYear = this.currentSummary?.paymentsPerYear || 12;
+            const start = (year - 1) * perYear + 1;
+            const end = year * perYear;
+            return this.currentSchedule.filter(row => row.paymentNumber >= start && row.paymentNumber <= end);
+        }
+        return this.currentSchedule;
+    }
+
+    applyFilter() {
+        const thead = document.getElementById('schedule-head');
+        const tbody = document.getElementById('schedule-body');
+        if (!thead || !tbody) return;
+
+        if (this.viewMode === 'yearly') {
+            thead.innerHTML = `
+                <tr>
+                    <th scope="col">Year</th>
+                    <th scope="col">Periods</th>
+                    <th scope="col" class="num-col">Total payment</th>
+                    <th scope="col" class="num-col">Principal</th>
+                    <th scope="col" class="num-col">Extra payment</th>
+                    <th scope="col" class="num-col">Interest</th>
+                    <th scope="col" class="num-col">Ending balance</th>
+                </tr>
+            `;
+            const years = this.calculator.getYearlySummary(
+                this.currentSchedule,
+                this.currentSummary?.paymentsPerYear || 12
+            );
+            tbody.innerHTML = years.map(y => `
+                <tr class="yearly-row" data-year="${y.year}" tabindex="0" title="View Year ${y.year} periods">
+                    <td>Year ${y.year}</td>
+                    <td>${y.startPeriod}–${y.endPeriod} (${y.periodCount})</td>
+                    <td class="currency-cell">${this.calculator.formatCurrency(y.totalPayment)}</td>
+                    <td class="currency-cell">${this.calculator.formatCurrency(y.principal)}</td>
+                    <td class="currency-cell">${this.calculator.formatCurrency(y.extraPayment)}</td>
+                    <td class="currency-cell">${this.calculator.formatCurrency(y.interest)}</td>
+                    <td class="currency-cell">${this.calculator.formatCurrency(y.endingBalance)}</td>
+                </tr>
+            `).join('');
+
+            tbody.querySelectorAll('.yearly-row').forEach(tr => {
+                const drill = () => {
+                    this.filterValue = `year-${tr.dataset.year}`;
+                    this.setViewMode('periods', { userInitiated: true });
+                    const select = document.getElementById('schedule-filter');
+                    if (select) select.value = this.filterValue;
+                };
+                tr.addEventListener('click', drill);
+                tr.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        drill();
+                    }
+                });
+            });
+            this.updateFooter(this.currentSummary, years.length, true);
+            return;
+        }
+
+        thead.innerHTML = `
+            <tr>
+                <th scope="col">No.</th>
+                <th scope="col">Date</th>
+                <th scope="col" class="num-col">Beginning balance</th>
+                <th scope="col" class="num-col">Scheduled</th>
+                <th scope="col" class="num-col">Extra payment</th>
+                <th scope="col" class="num-col">Total payment</th>
+                <th scope="col" class="num-col">Principal</th>
+                <th scope="col" class="num-col">Interest</th>
+                <th scope="col" class="num-col">Ending balance</th>
+            </tr>
+        `;
+
+        const filtered = this.getFilteredSchedule();
+        if (filtered.length === 0) {
+            tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:24px;font-family:var(--font-sans);">No payments match this filter</td></tr>`;
+        } else {
+            tbody.innerHTML = filtered.map(row => this.createRowHTML(row)).join('');
+            this.attachExtraPaymentListeners();
+        }
+        this.updateFooter(this.currentSummary, filtered.length, false);
+    }
+
+    createRowHTML(row) {
         const classes = [];
         if (row.isFinal) classes.push('final-payment');
         if (row.extraPayment > 0) classes.push('has-extra');
@@ -77,7 +171,7 @@ export class ScheduleManager {
                 <td>${this.calculator.formatDate(row.paymentDate)}</td>
                 <td class="currency-cell">${this.calculator.formatCurrency(row.beginningBalance)}</td>
                 <td class="currency-cell">${this.calculator.formatCurrency(row.scheduledPayment)}</td>
-                <td>
+                <td class="currency-cell">
                     <input type="number"
                            class="extra-payment-input${row.extraPayment > 0 ? ' has-value' : ''}"
                            data-payment-number="${row.paymentNumber}"
@@ -95,30 +189,13 @@ export class ScheduleManager {
         `;
     }
 
-    /**
-     * Attach event listeners to extra payment inputs
-     */
     attachExtraPaymentListeners() {
-        const inputs = document.querySelectorAll('.extra-payment-input');
-        inputs.forEach(input => {
-            // Remove existing listeners by cloning
-            const newInput = input.cloneNode(true);
-            input.parentNode.replaceChild(newInput, input);
-
-            newInput.addEventListener('change', (e) => {
-                this.handleExtraPaymentChange(e);
-            });
-
-            newInput.addEventListener('blur', (e) => {
-                this.handleExtraPaymentBlur(e);
-            });
+        document.querySelectorAll('#schedule-table .extra-payment-input').forEach(input => {
+            input.addEventListener('change', (e) => this.handleExtraPaymentChange(e));
+            input.addEventListener('blur', (e) => this.handleExtraPaymentBlur(e));
         });
     }
 
-    /**
-     * Handle extra payment input change
-     * @param {Event} e - Change event
-     */
     handleExtraPaymentChange(e) {
         const input = e.target;
         const paymentNumber = parseInt(input.dataset.paymentNumber, 10);
@@ -129,89 +206,37 @@ export class ScheduleManager {
             this.showToast('Extra payment cannot be negative', 'error');
             return;
         }
-
-        // Update the visual state immediately
-        if (value > 0) {
-            input.classList.add('has-value');
-        } else {
-            input.classList.remove('has-value');
-        }
-
-        // Trigger recalculation through app
+        input.classList.toggle('has-value', value > 0);
         if (window.app && typeof window.app.handleExtraPaymentChange === 'function') {
             window.app.handleExtraPaymentChange(paymentNumber, value);
         }
     }
 
-    /**
-     * Handle extra payment input blur (formatting)
-     * @param {Event} e - Blur event
-     */
     handleExtraPaymentBlur(e) {
-        const input = e.target;
-        const value = parseFloat(input.value) || 0;
-        if (value > 0) {
-            input.value = value.toFixed(2);
-        } else {
-            input.value = '';
-        }
+        const value = parseFloat(e.target.value) || 0;
+        e.target.value = value > 0 ? value.toFixed(2) : '';
     }
 
-    /**
-     * Set filter value and re-render
-     * @param {string} filter - Filter value
-     */
     setFilter(filter) {
         this.filterValue = filter;
+        const select = document.getElementById('schedule-filter');
+        if (select) select.value = filter;
         this.applyFilter();
     }
 
-    /**
-     * Update schedule footer with summary info
-     * @param {Object} summary - Summary object
-     */
-    updateFooter(summary) {
+    updateFooter(summary, filteredCount = this.getFilteredSchedule().length, isYearly = false) {
         const footer = document.getElementById('schedule-info');
-        if (!footer) return;
-
-        const totalPayments = summary.actualNumberOfPayments || 0;
-        const totalPrincipal = summary.totalPrincipal || 0;
-        const totalInterest = summary.totalInterest || 0;
-        const totalExtra = summary.totalEarlyPayments || 0;
+        if (!footer || !summary) return;
+        const left = isYearly
+            ? `Showing ${filteredCount} loan years (${this.currentSchedule.length} payments) · click a year to expand`
+            : `Showing ${filteredCount} of ${this.currentSchedule.length} payments`;
 
         footer.innerHTML = `
-            <span>Showing ${this.getFilteredCount()} of ${this.currentSchedule.length} payments</span>
-            <span>Total Principal: ${this.calculator.formatCurrency(totalPrincipal)} | Total Interest: ${this.calculator.formatCurrency(totalInterest)} | Extra Payments: ${this.calculator.formatCurrency(totalExtra)}</span>
+            <span>${left}</span>
+            <span>Principal ${this.calculator.formatCurrency(summary.totalPrincipal || 0)} · Interest ${this.calculator.formatCurrency(summary.totalInterest || 0)} · Extra ${this.calculator.formatCurrency(summary.totalEarlyPayments || 0)}</span>
         `;
     }
 
-    /**
-     * Get count of filtered rows
-     * @returns {number} Filtered count
-     */
-    getFilteredCount() {
-        switch (this.filterValue) {
-            case 'with-extra':
-                return this.currentSchedule.filter(row => row.extraPayment > 0).length;
-            case 'year-1':
-                return this.currentSchedule.filter(row => row.paymentNumber <= 60).length;
-            case 'year-2':
-                return this.currentSchedule.filter(row => row.paymentNumber > 60 && row.paymentNumber <= 120).length;
-            case 'year-3':
-                return this.currentSchedule.filter(row => row.paymentNumber > 120 && row.paymentNumber <= 180).length;
-            case 'year-4':
-                return this.currentSchedule.filter(row => row.paymentNumber > 180 && row.paymentNumber <= 240).length;
-            case 'year-5':
-                return this.currentSchedule.filter(row => row.paymentNumber > 240).length;
-            default:
-                return this.currentSchedule.length;
-        }
-    }
-
-    /**
-     * Export schedule to CSV
-     * @param {Object} params - Loan parameters for header
-     */
     exportCSV(params) {
         if (!this.currentSchedule.length) {
             this.showToast('No schedule data to export', 'error');
@@ -219,20 +244,12 @@ export class ScheduleManager {
         }
 
         const headers = [
-            'Pmt No.',
-            'Payment Date',
-            'Beginning Balance',
-            'Scheduled Payment',
-            'Extra Payment',
-            'Total Payment',
-            'Principal',
-            'Interest',
-            'Ending Balance'
+            'Pmt No.', 'Payment Date', 'Beginning Balance', 'Scheduled Payment',
+            'Extra Payment', 'Total Payment', 'Principal', 'Interest', 'Ending Balance'
         ];
-
         const rows = this.currentSchedule.map(row => [
             row.paymentNumber,
-            this.calculator.formatDate(row.paymentDate),
+            `"${this.calculator.formatDate(row.paymentDate)}"`,
             row.beginningBalance.toFixed(2),
             row.scheduledPayment.toFixed(2),
             row.extraPayment.toFixed(2),
@@ -242,23 +259,26 @@ export class ScheduleManager {
             row.endingBalance.toFixed(2)
         ]);
 
-        // Add summary rows
+        const lender = (params.lenderName || '').replace(/"/g, '""');
         const summaryRows = [
             [],
-            ['Loan Summary', '', '', '', '', '', '', '', ''],
-            ['Loan Amount', '', params.loanAmount.toFixed(2), '', '', '', '', '', ''],
-            ['Annual Interest Rate', '', `${params.annualInterestRate}%`, '', '', '', '', '', ''],
-            ['Loan Period (Years)', '', params.loanPeriodYears, '', '', '', '', '', ''],
-            ['Payments Per Year', '', params.paymentsPerYear, '', '', '', '', '', ''],
-            ['Start Date', '', this.calculator.formatDate(new Date(params.startDate)), '', '', '', '', '', ''],
-            ['Lender Name', '', params.lenderName || '', '', '', '', '', '', ''],
+            ['Loan Summary'],
+            ['Loan Amount', '', params.loanAmount.toFixed(2)],
+            ['Annual Interest Rate', '', `${params.annualInterestRate}%`],
+            ['Effective APR (incl. fees)', '', `${(this.currentSummary.effectiveAPR || params.annualInterestRate).toFixed(2)}%`],
+            ['Upfront Fees', '', (this.currentSummary.upfrontFee || 0).toFixed(2)],
+            ['Loan Period (Years)', '', params.loanPeriodYears],
+            ['Payments Per Year', '', params.paymentsPerYear],
+            ['Recurring Extra', '', (params.recurringExtra || 0).toFixed(2)],
+            ['Start Date', '', `"${this.calculator.formatDate(new Date(params.startDate))}"`],
+            ['Lender Name', '', `"${lender}"`],
             [],
-            ['Summary', '', '', '', '', '', '', '', ''],
-            ['Scheduled Payment', '', this.currentSummary.scheduledPayment.toFixed(2), '', '', '', '', '', ''],
-            ['Scheduled Number of Payments', '', this.currentSummary.scheduledNumberOfPayments, '', '', '', '', '', ''],
-            ['Actual Number of Payments', '', this.currentSummary.actualNumberOfPayments, '', '', '', '', '', ''],
-            ['Total Extra Payments', '', this.currentSummary.totalEarlyPayments.toFixed(2), '', '', '', '', '', ''],
-            ['Total Interest', '', this.currentSummary.totalInterest.toFixed(2), '', '', '', '', '', '']
+            ['Scheduled Payment', '', this.currentSummary.scheduledPayment.toFixed(2)],
+            ['Scheduled Number of Payments', '', this.currentSummary.scheduledNumberOfPayments],
+            ['Actual Number of Payments', '', this.currentSummary.actualNumberOfPayments],
+            ['Total Extra Payments', '', this.currentSummary.totalEarlyPayments.toFixed(2)],
+            ['Total Interest', '', this.currentSummary.totalInterest.toFixed(2)],
+            ['Total Cost', '', (this.currentSummary.totalCost || 0).toFixed(2)]
         ];
 
         const csvContent = [
@@ -271,38 +291,18 @@ export class ScheduleManager {
         this.showToast('Schedule exported to CSV', 'success');
     }
 
-    /**
-     * Print the loan report
-     * @param {Object} params - Loan parameters
-     */
     printReport(params) {
-        // Store current state
         const originalTitle = document.title;
         document.title = `Loan Report - ${params.lenderName || 'Loan Calculator'}`;
-
-        // Trigger print
         window.print();
-
-        // Restore title
-        setTimeout(() => {
-            document.title = originalTitle;
-        }, 1000);
+        setTimeout(() => { document.title = originalTitle; }, 1000);
     }
 
-    /**
-     * Export to PDF (uses browser print to PDF)
-     */
     exportPDF() {
-        this.showToast('Use Print dialog and select "Save as PDF"', 'info');
+        this.showToast('Select "Save as PDF" in the print dialog', 'info');
         window.print();
     }
 
-    /**
-     * Download file helper
-     * @param {string} content - File content
-     * @param {string} filename - Filename
-     * @param {string} mimeType - MIME type
-     */
     downloadFile(content, filename, mimeType) {
         const blob = new Blob([content], { type: mimeType });
         const url = URL.createObjectURL(blob);
@@ -315,20 +315,15 @@ export class ScheduleManager {
         URL.revokeObjectURL(url);
     }
 
-    /**
-     * Show toast notification
-     * @param {string} message - Message
-     * @param {string} type - Type: success, error, info, warning
-     */
     showToast(message, type = 'info') {
         const container = document.getElementById('toast-container');
         if (!container) return;
 
         const icons = {
-            success: `<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>`,
-            error: `<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line></svg>`,
-            info: `<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>`,
-            warning: `<svg class="toast-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>`
+            success: '<svg class="toast-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>',
+            error: '<svg class="toast-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6M9 9l6 6"/></svg>',
+            info: '<svg class="toast-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>',
+            warning: '<svg class="toast-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4M12 17h.01"/></svg>'
         };
 
         const toast = document.createElement('div');
@@ -336,52 +331,34 @@ export class ScheduleManager {
         toast.innerHTML = `
             ${icons[type] || icons.info}
             <span class="toast-message">${message}</span>
-            <button class="toast-close" aria-label="Dismiss">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            <button type="button" class="toast-close" aria-label="Dismiss">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
             </button>
         `;
 
-        toast.querySelector('.toast-close').addEventListener('click', () => {
-            toast.style.animation = 'slideIn 0.2s ease reverse';
-            setTimeout(() => toast.remove(), 200);
-        });
+        const dismiss = () => {
+            if (!toast.parentNode) return;
+            toast.classList.add('is-leaving');
+            setTimeout(() => toast.remove(), 150);
+        };
 
+        toast.querySelector('.toast-close').addEventListener('click', dismiss);
         container.appendChild(toast);
-
-        // Auto dismiss after 5 seconds
-        setTimeout(() => {
-            if (toast.parentNode) {
-                toast.style.animation = 'slideIn 0.2s ease reverse';
-                setTimeout(() => toast.remove(), 200);
-            }
-        }, 5000);
+        setTimeout(dismiss, 4000);
     }
 
-    /**
-     * Get extra payments from the table inputs
-     * @returns {Array} Array of extra payment objects
-     */
     getExtraPaymentsFromTable() {
-        const inputs = document.querySelectorAll('.extra-payment-input');
         const extraPayments = [];
-
-        inputs.forEach(input => {
+        document.querySelectorAll('#schedule-table .extra-payment-input').forEach(input => {
             const paymentNumber = parseInt(input.dataset.paymentNumber, 10);
             const value = parseFloat(input.value) || 0;
-            if (value > 0) {
-                extraPayments.push({ paymentNumber, amount: value });
-            }
+            if (value > 0) extraPayments.push({ paymentNumber, amount: value });
         });
-
         return extraPayments;
     }
 
-    /**
-     * Clear all extra payments from table
-     */
     clearExtraPayments() {
-        const inputs = document.querySelectorAll('.extra-payment-input');
-        inputs.forEach(input => {
+        document.querySelectorAll('#schedule-table .extra-payment-input').forEach(input => {
             input.value = '';
             input.classList.remove('has-value');
         });
